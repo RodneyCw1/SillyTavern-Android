@@ -1,0 +1,7 @@
+<resources>
+    <string name="app_controls">应用控制</string>
+    <string name="close_app_controls">关闭应用控制</string>
+    <string name="action_update">更新</string>
+    <string name="action_restart">重启</string>
+    <string name="action_exit">退出</string>
+</resources>

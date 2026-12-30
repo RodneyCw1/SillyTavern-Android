@@ -1,5 +1,7 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="48dp" android:height="48dp" android:viewportWidth="48" android:viewportHeight="48">
-    <path android:fillColor="#242731" android:pathData="M4,4h40v40h-40z" />
-    <path android:fillColor="#CFB58B" android:pathData="M13,12h19v22h-19zM32,16h6v13h-6v-4h3v-5h-3zM10,36h26v3h-26z" />
-    <path android:fillColor="#242731" android:pathData="M18,16h3v14h-3zM24,16h3v14h-3z" />
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <!-- The status bar uses the alpha mask, without the launcher background. -->
+    <path android:fillColor="#FFFFFF" android:fillType="evenOdd"
+        android:pathData="M3,9 Q1,5.5 5,5 Q6,3 8,3.5 Q11,0 14,4 Q17.5,4 17.5,7 H19 Q22.5,7 22.5,11 V12 Q22.5,17 16.5,17.5 Q15.5,19 13,19 H9 L4,22 L4.5,18.4 Q3,17.5 3,15 Z M17,9.5 V15 Q20,14.5 20,12 V11 Q20,9.5 19,9.5 Z M6,11 a1.25,1.25 0,1 0,0 2.5 a1.25,1.25 0,1 0,0 -2.5 Z M10,11 a1.25,1.25 0,1 0,0 2.5 a1.25,1.25 0,1 0,0 -2.5 Z M14,11 a1.25,1.25 0,1 0,0 2.5 a1.25,1.25 0,1 0,0 -2.5 Z" />
 </vector>

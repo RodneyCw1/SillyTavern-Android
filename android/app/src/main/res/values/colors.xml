@@ -1,9 +1,12 @@
 <resources>
-    <color name="toolbar_accent">#CFB58B</color>
-    <color name="toolbar_on_accent">#181A20</color>
-    <color name="toolbar_surface">#242731</color>
-    <color name="toolbar_border">#454A55</color>
-    <color name="toolbar_text">#F0F1F5</color>
-    <color name="toolbar_ripple">#33FFFFFF</color>
-    <color name="toolbar_ripple_accent">#33181A20</color>
+    <color name="toolbar_accent">#F5CE8E</color>
+    <color name="toolbar_accent_light">#FFE4B0</color>
+    <color name="toolbar_on_accent">#322419</color>
+    <color name="toolbar_surface">#20232E</color>
+    <color name="toolbar_border">#404452</color>
+    <color name="toolbar_ring">#B69160</color>
+    <color name="toolbar_text">#F2F3FA</color>
+    <color name="toolbar_exit">#FFACA4</color>
+    <color name="toolbar_ripple">#2EFFFFFF</color>
+    <color name="toolbar_ripple_accent">#30322419</color>
 </resources>

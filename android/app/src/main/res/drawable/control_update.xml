@@ -1,0 +1,9 @@
+<ripple xmlns:android="http://schemas.android.com/apk/res/android" android:color="@color/toolbar_ripple_accent">
+    <item>
+        <shape>
+            <corners android:radius="10dp" />
+            <gradient android:angle="315" android:startColor="@color/toolbar_accent_light"
+                android:endColor="@color/toolbar_accent" />
+        </shape>
+    </item>
+</ripple>

@@ -1,0 +1,8 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="@color/toolbar_accent_light"
+        android:pathData="M12,2.25 a1.85,1.85 0,1 1,0 3.7 a1.85,1.85 0,1 1,0 -3.7 Z M12,18.05 a1.85,1.85 0,1 1,0 3.7 a1.85,1.85 0,1 1,0 -3.7 Z" />
+    <path android:fillColor="@color/toolbar_accent"
+        android:pathData="M12,7.3 Q12.8,11.2 16.7,12 Q12.8,12.8 12,16.7 Q11.2,12.8 7.3,12 Q11.2,11.2 12,7.3 Z" />
+</vector>
