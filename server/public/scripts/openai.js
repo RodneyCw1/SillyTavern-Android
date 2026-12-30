@@ -6901,7 +6901,7 @@ function onVertexAIAuthModeChange() {
         const mode = $(this).data('mode');
         $(this).toggle(mode === authMode);
         $(this).find('option').toggle(mode === authMode);
-        $(this).filter('optgroup').prop('disabled', mode !== authMode);
+        $(this).filter('optgroup, option').prop('disabled', mode !== authMode);
     });
 
     const modelSelect = $('#model_vertexai_select');
