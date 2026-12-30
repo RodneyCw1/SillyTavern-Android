@@ -67,8 +67,13 @@ test('opening large Android history never resubmits the full card editor', async
     const start = source.indexOf('export async function openCharacterChat(');
     const code = source.slice(start, source.indexOf('\n////////', start)).replace('export ', '');
     const calls = [], character = { chat: 'old' };
-    let largeAndroid = true;
+    let largeAndroid = true, openCount = 0;
     const context = vm.createContext({
+        selected_group: null,
+        startChatOpen: () => {
+            const current = ++openCount;
+            return () => current !== openCount;
+        },
         waitUntilCondition: async () => {}, isChatSaving: false, debounce_timeout: {},
         characters: [character], this_chid: 0, chat: [], chat_metadata: {}, clearChat: async () => {}, getChat: async () => {},
         $: () => ({ val() {} }), androidMessageRange: () => largeAndroid ? {} : null,
@@ -80,6 +85,9 @@ test('opening large Android history never resubmits the full card editor', async
     assert.deepEqual(calls, []);
     await context.openCharacterChat('fifteen-rounds');
     assert.equal(calls.length, 0, 'Reopening history must not rewrite a multi-megabyte PNG');
+    await Promise.all([context.openCharacterChat('stale'), context.openCharacterChat('latest')]);
+    assert.equal(character.chat, 'latest');
+    assert.equal(calls.length, 0);
     largeAndroid = false;
     await context.openCharacterChat('ordinary');
     assert.deepEqual(calls.at(-1), ['editor']);

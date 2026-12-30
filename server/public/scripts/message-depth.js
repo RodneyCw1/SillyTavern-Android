@@ -3,11 +3,11 @@
  * Avoids allocating a wrapper object for every message on each streaming update.
  * @param {Array<{is_system?: boolean}>} messages Chat messages.
  * @param {number|string} messageId Message index.
- * @returns {number|undefined} Depth, or undefined for a system/missing message.
+ * @returns {number|undefined} Depth, including for hidden messages, or undefined for a missing message.
  */
 export function getMessageDepth(messages, messageId) {
     const index = Number(messageId);
-    if (!Number.isInteger(index) || index < 0 || index >= messages.length || !messages[index] || messages[index].is_system) {
+    if (!Number.isInteger(index) || index < 0 || index >= messages.length || !messages[index]) {
         return undefined;
     }
     let depth = 0;

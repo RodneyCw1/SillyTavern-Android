@@ -37,10 +37,14 @@ async function fixture(t, options = {}) {
     const meta = { formatVersion: 1, appVersion, sillyTavern: '1.19.0', sourceHash: 'a'.repeat(64), plugins: [{ name: 'fixture', version: '1.0', androidPatchRevision: 1 }] };
     const entries = [
         ['package.json', JSON.stringify({ version: '1.19.0' })],
-        ['node_modules/multer/package.json', JSON.stringify({ name: 'multer', version: options.multer || '2.3.0' })],
+        ['node_modules/multer/package.json', JSON.stringify({ name: 'multer', version: options.multer || '2.5.0' })],
         ['android/bundled-extensions/fixture/manifest.json', JSON.stringify({ version: '1.0', androidPatchRevision: 1 })],
         ['public/large-fixture.bin', Buffer.alloc(2 * 1024 ** 2, 0x41)],
     ];
+    if (options.noBundle) {
+        meta.plugins = [];
+        entries.splice(entries.findIndex(([name]) => name.startsWith('android/bundled-extensions/')), 1);
+    }
     if (options.runtimeForbidden) entries.push([options.runtimeForbidden, 'synthetic forbidden fixture']);
     await zip(runtime, entries, options.compressed);
     const digest = crypto.createHash('sha256'); for await (const chunk of createReadStream(runtime)) digest.update(chunk);
@@ -72,7 +76,7 @@ test('audits a real nested ZIP stream, metadata, actual Multer manifest and both
     const result = await auditApkAssets(f.apk, { root, ...f });
     assert.equal(result.passed, true);
     assert.equal(result.sillyTavern, f.expected.sillyTavern);
-    assert.equal(result.multerVersion, '2.3.0');
+    assert.equal(result.multerVersion, '2.5.0');
     assert.equal(result.nativeLibraries.length, 4);
     assert.ok(result.nativeLibraries.every(library => library.loadAlignments.every(value => value >= 0x4000)));
     assert.equal(result.runtimeSha256, f.expected.runtimeSha256);
@@ -80,6 +84,14 @@ test('audits a real nested ZIP stream, metadata, actual Multer manifest and both
     assert.ok(result.runtimeBytes > 2 * 1024 ** 2);
     assert.ok(result.streamStats.maxChunkBytes < result.runtimeBytes);
     assert.deepEqual((await fs.readdir(f.workRoot)).sort(), ['fixture.apk', 'runtime.zip']);
+});
+
+test('public APK rejects third-party extensions and server plugins even with empty metadata', async t => {
+    const { auditApkAssets } = await load();
+    for (const folder of ['public/scripts/extensions/third-party/user', 'plugins/user', 'android/bundled-extensions/user']) {
+        const f = await fixture(t, { noBundle: true, runtimeForbidden: folder + '/index.js' });
+        await assert.rejects(auditApkAssets(f.apk, { root, ...f, forbidPreinstalled: true }), /preinstalled extensions/);
+    }
 });
 
 test('mismatched APK metadata/hash is rejected', async t => {

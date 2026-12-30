@@ -196,7 +196,7 @@ export async function auditApkAssets(apkPath, options = {}) {
         await visitZip(path.join(scratch, 'runtime.zip'), 'runtime', async (entry, archive) => {
             runtimeEntries++;
             if (options.forbidPreinstalled) {
-                requireCondition(!entry.fileName.startsWith('android/bundled-extensions/'), 'Third-party preinstalled extensions are forbidden');
+                requireCondition(!/^(?:android\/bundled-extensions|public\/scripts\/extensions\/third-party|plugins)\//i.test(entry.fileName), 'Third-party preinstalled extensions are forbidden');
                 if (entry.fileName === 'default/content/index.json') {
                     const index = (await jsonEntry(archive, entry, streamStats)).value;
                     requireCondition(Array.isArray(index) && !index.some(item => ['character', 'world', 'sprites'].includes(item.type)), 'Preinstalled characters or worlds are forbidden');
@@ -209,7 +209,7 @@ export async function auditApkAssets(apkPath, options = {}) {
                 if (match) manifests.set(match[1], (await jsonEntry(archive, entry, streamStats)).value);
             }
         });
-        requireCondition(multer?.name === 'multer' && multer.version === '2.3.0', 'Runtime Multer must be 2.3.0');
+        requireCondition(multer?.name === 'multer' && multer.version === '2.5.0', 'Runtime Multer must be 2.5.0');
         requireCondition(serverPackage?.version === metadata.sillyTavern, 'Runtime server version mismatch');
         requireCondition(manifests.size === metadata.plugins.length, 'Bundled plugin manifest count mismatch');
         for (const plugin of metadata.plugins) {

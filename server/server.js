@@ -21,4 +21,5 @@ try {
         process.exitCode = 1;
         throw error;
     }
+    process.exit(1);
 }

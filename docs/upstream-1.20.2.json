@@ -1,0 +1,52 @@
+{
+  "version": "1.20.2",
+  "commit": "ee4bd4fd7bcafc58e35bbad0df2af8b8498859e4",
+  "baseCommit": "82b64a45c34facbc98ff4b9f33c067d3ccab6a17",
+  "previousAndroidCommit": "510552eaac09a2e7803d50de17f7f9c2ddfb79bd",
+  "release": "https://github.com/SillyTavern/SillyTavern/releases/tag/1.20.2",
+  "merged": [
+    "package-lock.json",
+    "package.json",
+    "public/index.html",
+    "public/script.js",
+    "public/scripts/extensions/vectors/index.js",
+    "public/scripts/tokenizers.js",
+    "public/scripts/utils.js",
+    "server.js",
+    "src/constants.js",
+    "src/endpoints/characters.js",
+    "src/endpoints/chats.js",
+    "src/endpoints/data-maid.js",
+    "src/endpoints/extensions.js",
+    "src/endpoints/files.js",
+    "src/endpoints/settings.js",
+    "src/endpoints/vectors.js",
+    "src/server-main.js",
+    "src/server-startup.js"
+  ],
+  "conflicts": [
+    "public/script.js",
+    "public/scripts/extensions/vectors/index.js",
+    "server.js",
+    "src/endpoints/characters.js",
+    "src/endpoints/chats.js"
+  ],
+  "added": [
+    "public/scripts/actions.js",
+    "public/scripts/custom-connection.js",
+    "public/scripts/custom-providers.js",
+    "public/scripts/extensions/tts/fish-audio.js",
+    "public/scripts/extensions/tts/google-native-models.js",
+    "public/scripts/extensions/tts/voxsherpa.js",
+    "public/scripts/provider-requests.js",
+    "public/scripts/world-info-character-filter.js",
+    "src/additional-parameters.js",
+    "src/custom-auth.js",
+    "src/docker-networks.js",
+    "src/endpoints/fish-audio.js",
+    "src/endpoints/provider-request.js",
+    "src/git/remote-access.js",
+    "src/middleware/routeErrors.js",
+    "src/nanogpt-host.js"
+  ]
+}

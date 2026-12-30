@@ -1,6 +1,6 @@
 # SillyTavern Android 独立版
 
-原生 SillyTavern 1.19.1 + Kotlin WebView + 嵌入式 Node.js 22.23.2。Android 10 / API 29 起，支持 ARM64 和 x86_64、16 KB 内存页。上游来源见 docs/upstream-1.19.1.json，保留 GNU AGPL-3.0 许可证及依赖自身许可证。
+原生 SillyTavern 1.20.2 + Kotlin WebView + 嵌入式 Node.js 22.23.2。Android 10 / API 29 起，支持 ARM64 和 x86_64、16 KB 内存页。上游来源见 docs/upstream-1.20.2.json，保留 GNU AGPL-3.0 许可证及依赖自身许可证。
 
 本项目不预装第三方插件、生图脚本、角色卡或世界书，包括官方示例角色。原生主题、预设、角色导入、世界书和扩展功能仍可使用。LocalDream 同源代理等 Android 兼容代码仍保留，第三方脚本由用户自行安装。
 
@@ -23,6 +23,8 @@
     ./scripts/fetch-runtime.ps1
     npm test
     ./scripts/build.ps1 -Variant Debug
+
+`npm test` 默认一次运行一个测试文件，减少多个浏览器和大文件用例同时占用 CPU 和内存的情况。资源有限时可直接使用 GitHub Actions 发布，避免在本机同时运行测试、模拟器与打包任务。
 
 工具下载、SDK、Gradle、npm 缓存全部位于 .local。Node 运行库从专门的 runtime Release 下载，固定 SHA-256、Node 源码及 NDK 版本。仓库不会包含大型 .so 文件。下载完成后可以离线复用已安装依赖进行构建。
 

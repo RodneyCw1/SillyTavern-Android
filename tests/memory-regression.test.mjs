@@ -41,15 +41,15 @@ test('weighted cache bounds retained text and skips oversized input without chan
     assert.throws(() => new LimitedCache(0), RangeError);
 });
 
-test('message depth matches existing regex semantics for system messages and invalid indices', () => {
-    const oldDepth = (messages, id) => {
-        const usable = messages.map((message, index) => ({ message, index })).filter(x => !x.message.is_system);
-        const index = usable.findIndex(x => x.index === Number(id));
-        return id >= 0 && index !== -1 ? usable.length - index - 1 : undefined;
+test('hidden messages have a depth but do not increase earlier depths, as in SillyTavern 1.20.2', () => {
+    const expectedDepth = (messages, id) => {
+        const index = Number(id);
+        if (!Number.isInteger(index) || index < 0 || index >= messages.length) return undefined;
+        return messages.slice(index + 1).filter(message => !message.is_system).length;
     };
     const messages = Array.from({ length: 250 }, (_, i) => ({ is_system: i % 7 === 0 }));
     for (const id of [-1, 0.5, undefined, null, '', '02', 'bad', 250, ...messages.map((_, i) => i)]) {
-        assert.equal(getMessageDepth(messages, id), oldDepth(messages, id), 'messageId=' + id);
+        assert.equal(getMessageDepth(messages, id), expectedDepth(messages, id), 'messageId=' + id);
     }
     assert.equal(getMessageDepth([], 0), undefined);
 });
@@ -97,6 +97,7 @@ async function tokenHarness(initial = {}, filename = new URL('../server/public/s
         './kai-settings.js': { kai_flags: {}, kai_settings: {} },
         './textgen-settings.js': { textgen_types: {}, textgenerationwebui_settings: {}, getTextGenServer: () => '', getTextGenModel: () => '' },
         './textgen-models.js': { getCurrentDreamGenModelTokenizer() {}, getCurrentOpenRouterModelTokenizer() {}, openRouterModels: [] },
+        './i18n.js': { t: String.raw },
         './limited-cache.js': { LimitedCache },
         './android-chat-window.js': { resolveAndroidTokenCountText },
         './extensions/regex/engine.js': { getRegexScripts: () => [], RegexProvider: { instance: { get: pattern => new RegExp(pattern) } } },
