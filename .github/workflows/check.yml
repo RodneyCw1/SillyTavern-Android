@@ -82,14 +82,21 @@ jobs:
           set -euo pipefail
           npm ci --ignore-scripts
           export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sudo chown "$(id -un)" /dev/kvm
           image="system-images;android-36;google_apis;x86_64"
           sdkmanager "emulator" "$image" >/dev/null
-          avdmanager create avd -n reply -k "$image" -d pixel_6 <<<no
+          avdmanager --verbose create avd --name reply --package "$image" --device pixel_6 --force <<<no
+          if [[ ! -f "$ANDROID_AVD_HOME/reply.ini" && -f "$HOME/.config/.android/avd/reply.ini" ]]; then
+            export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
+          fi
+          emulator -list-avds | grep -Fx reply
           adb start-server
           emulator -avd reply -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/avd.log" 2>&1 &
           trap 'adb emu kill || true' EXIT
-          timeout 300 bash -c 'adb wait-for-device; until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done' || { tail -40 "$RUNNER_TEMP/avd.log"; exit 1; }
+          timeout 240 bash -c 'adb wait-for-device; until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done' || { tail -40 "$RUNNER_TEMP/avd.log"; exit 1; }
           adb shell wm dismiss-keyguard
           adb install -g .local/app-debug.apk
-          node scripts/background-reply-android.mjs
+          node scripts/background-reply-android.mjs || { adb logcat -d -t 1200 -s ST-WebView:E AndroidRuntime:E | tail -40; exit 1; }
