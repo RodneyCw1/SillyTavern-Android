@@ -10,6 +10,7 @@
     const generationPaths = new Set(['/api/backends/chat-completions/generate', '/api/backends/text-completions/generate', '/api/backends/kobold/generate', '/api/novelai/generate']);
     const active = new Map();
     const restoring = new Map();
+    const resuming = new Set();
     const hostCalls = new Map();
     const pendingSaves = new Set();
     let recoveryPanel = null;
@@ -82,16 +83,35 @@
             groupId: ctx.groupId || null, chatId: ctx.chatId, name: ctx.name2,
             chatLength: ctx.chat.length,
         };
-        if (context.type === 'continue') context.previousMessage = await messageFingerprint({ ...ctx.chat.at(-1) }, context.chatLength - 1);
+        const last = ctx.chat.at(-1);
+        if (context.type === 'normal' && !context.groupId && context.chatId && context.avatar && last?.is_user && !last.is_system) {
+            context.integrity = ctx.chatMetadata?.integrity;
+        }
+        if (context.type === 'continue' || context.integrity) context.previousMessage = await messageFingerprint({ ...last }, context.chatLength - 1);
         return context;
     }
     function sameChat(context, ctx = getContext()) {
-        return !!ctx && context.chatId === ctx.chatId && (context.groupId || null) === (ctx.groupId || null) && context.avatar === ctx.characters[ctx.characterId]?.avatar;
+        return !!ctx && context.chatId === ctx.chatId && (context.groupId || null) === (ctx.groupId || null) &&
+            context.avatar === ctx.characters[ctx.characterId]?.avatar && (!context.integrity || context.integrity === ctx.chatMetadata?.integrity);
     }
-    async function cancel(id) {
+    // Only the opaque id survives a page restart. Reply data stays in the
+    // owner-scoped job store until the chat save succeeds.
+    function pendingReply(integrity, { set, remove } = {}) {
+        if (!integrity) return;
+        const key = 'st-android.pending-reply.' + integrity;
+        try {
+            if (set) window.localStorage.setItem(key, set);
+            const id = window.localStorage.getItem(key);
+            if (remove && id === remove) window.localStorage.removeItem(key);
+            return id;
+        } catch { /* Storage can be disabled. Keep normal generation usable. */ }
+    }
+    async function cancel(id, context = active.get(id)?.context) {
+        pendingReply(context?.integrity, { remove: id });
         await originalFetch('/api/android/jobs/' + id + '/cancel', { method: 'POST', headers: headers(), body: '{}' });
     }
-    async function acknowledge(id) {
+    async function acknowledge(id, context = active.get(id)?.context) {
+        pendingReply(context?.integrity, { remove: id });
         await originalFetch('/api/android/jobs/' + id + '/ack', { method: 'POST', headers: headers(), body: '{}' });
         active.delete(id);
     }
@@ -99,13 +119,34 @@
         let offset = 0;
         let disposed = false;
         let activeReader;
-        let response = await originalFetch('/api/android/jobs/' + job.id + '/content?offset=0', { signal });
+        const path = '/api/android/jobs/' + job.id;
+        const open = () => originalFetch(path + '/content?offset=' + offset, { signal, cache: 'no-store' });
+        let response;
+        for (let attempt = 0; ; attempt++) {
+            // Headers may not arrive until the model emits its first token. Only
+            // reconnect the local reader, never repeat the paid generation POST.
+            signal?.throwIfAborted();
+            try {
+                response = await open();
+                break;
+            } catch (error) {
+                if (signal?.aborted || attempt >= 5) throw error;
+                await wait(Math.min(250 * 2 ** attempt, 3000));
+            }
+        }
         const status = response.status, contentType = response.headers.get('content-type');
         const stream = new ReadableStream({
             async start(controller) {
                 let failures = 0;
                 while (!disposed) {
                     try {
+                        if (!response) response = await open();
+                        if (disposed) { await response.body?.cancel(); return; }
+                        if (response.status !== status) {
+                            cleanup(); active.delete(job.id);
+                            controller.error(new Error('读取后台回复失败：' + response.status));
+                            return;
+                        }
                         const reader = response.body.getReader();
                         activeReader = reader;
                         try {
@@ -114,12 +155,17 @@
                                 if (disposed) return;
                                 if (chunk.done) break;
                                 offset += chunk.value.byteLength;
+                                failures = 0;
                                 controller.enqueue(chunk.value);
                             }
                         } finally { reader.releaseLock(); activeReader = null; }
-                        const info = await (await originalFetch('/api/android/jobs/' + job.id, { signal })).json();
+                        const info = await (await originalFetch(path, { signal, cache: 'no-store' })).json();
+                        // A WebView connection can close cleanly while the worker
+                        // completes. Acknowledge only after receiving every byte.
+                        if (info.state === 'complete' && info.bytes !== offset) throw new Error('后台回复尚未收齐');
                         if (['complete', 'failed', 'cancelled', 'interrupted'].includes(info.state)) {
                             job.delivered = info.state === 'complete';
+                            if (!job.delivered) pendingReply(job.context.integrity, { remove: job.id });
                             cleanup();
                             if (!job.delivered || ['plugin', 'quiet'].includes(job.context.type)) active.delete(job.id);
                             if (info.state === 'interrupted' || info.state === 'cancelled' || info.state === 'failed' && info.status < 400) controller.error(new Error('生成已中断，已接收的内容仍保存在后台'));
@@ -131,9 +177,8 @@
                         if (signal?.aborted) { cleanup(); active.delete(job.id); controller.error(error); return; }
                         if (++failures > 120) { cleanup(); active.delete(job.id); controller.error(new Error('连接中断；已接收的生成内容仍保存在后台')); return; }
                     }
-                    await wait(Math.min(1000 * (failures + 1), 5000));
-                    try { response = await originalFetch('/api/android/jobs/' + job.id + '/content?offset=' + offset, { signal }); }
-                    catch (error) { if (signal?.aborted) { cleanup(); active.delete(job.id); controller.error(error); return; } failures++; }
+                    response = null;
+                    await wait(Math.min(250 * (failures + 1), 3000));
                 }
             },
             cancel() { disposed = true; cleanup(); active.delete(job.id); activeReader?.cancel().catch(() => {}); /* Model request remains owned by the backend. */ },
@@ -150,13 +195,17 @@
             const context = await describeContext(body);
             const signal = options.signal || input.signal;
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+            pendingReply(context.integrity, { set: id });
             const started = await originalFetch('/api/android/jobs', { method: 'POST', headers: options.headers || (input instanceof Request ? input.headers : headers()), body: JSON.stringify({ id, endpoint: url.pathname, body, context }) });
-            if (!started.ok) return started;
+            if (!started.ok) {
+                pendingReply(context.integrity, { remove: id });
+                return started;
+            }
             const job = await started.json();
             active.set(id, job);
             const delivered = [...active.values()].filter(item => item.delivered);
             for (const old of delivered.slice(0, Math.max(0, delivered.length - 16))) active.delete(old.id);
-            const abort = () => { cancel(id).catch(console.error); };
+            const abort = () => { cancel(id, context).catch(console.error); };
             signal?.addEventListener('abort', abort, { once: true });
             if (signal?.aborted) abort();
             const cleanup = () => signal?.removeEventListener('abort', abort);
@@ -193,35 +242,86 @@
         }
         return response;
     };
-    function extractText(raw, job) {
+    function extractText(raw, job, strict = false) {
         if (!raw.trim()) return '';
         const partsText = parts => Array.isArray(parts) ? parts.filter(p => !p.thought && (!p.type || p.type === 'text')).map(p => typeof p.text === 'string' ? p.text : '').join('') : '';
         const readText = object => {
+            const choice = object.choices?.[0];
+            if (strict && (object.error || choice?.delta?.tool_calls || choice?.message?.tool_calls ||
+                (object.candidates?.[0]?.content?.parts ?? object.responseContent?.parts)?.some(p => p.functionCall || p.inlineData))) {
+                throw new Error('这条结果需要手动处理');
+            }
             if (object.candidates) return partsText(object.candidates?.[0]?.content?.parts);
             if (job.context?.provider === 'cohere') return object.delta?.message?.content?.text ?? partsText(object.message?.content);
             const value = object.choices?.[0]?.delta?.content ?? object.choices?.[0]?.message?.content ?? object.choices?.[0]?.text ??
                 object.delta?.message?.content?.text ?? object.delta?.text ?? object.token ?? object.text ?? object.results?.[0]?.text ?? object.output ?? object.content;
             return typeof value === 'string' ? value : partsText(value);
         };
-        try {
-            return readText(JSON.parse(raw));
-        } catch { /* Streaming response. */ }
+        let parsed;
+        try { parsed = JSON.parse(raw); } catch { /* Streaming response. */ }
+        if (parsed) return readText(parsed);
         let text = '';
         for (const event of raw.split(/\r?\n\r?\n/)) {
             const data = event.split(/\r?\n/).filter(line => line.startsWith('data:')).map(line => line.slice(5).trimStart()).join('\n');
-            if (!data) continue;
+            if (!data || data.trim() === '[DONE]') continue;
             try {
                 text += readText(JSON.parse(data));
-            } catch { /* [DONE] and incomplete final chunks contain no text. */ }
+            } catch (error) { if (strict) throw error; }
         }
         return text;
     }
-    async function restore(job, text) {
+    async function resumePendingReply() {
+        const ctx = getContext();
+        if (document.hidden || !ctx || ctx.groupId || !ctx.chat.at(-1)?.is_user || ctx.isGenerating?.()) return;
+        const integrity = ctx.chatMetadata?.integrity;
+        const id = pendingReply(integrity);
+        if (!/^[a-f0-9-]{36}$/.test(id) || active.has(id) || resuming.has(id)) return;
+        resuming.add(id);
+        try {
+            const path = '/api/android/jobs/' + id;
+            const lookup = async () => {
+                const response = await originalFetch(path, { cache: 'no-store' });
+                if (response.status === 404) pendingReply(integrity, { remove: id });
+                if (!response.ok) return;
+                const job = await response.json();
+                if (job.acknowledged || !['queued', 'running', 'complete'].includes(job.state)) {
+                    pendingReply(integrity, { remove: id });
+                    return;
+                }
+                const context = job.context;
+                if (job.id === id && context?.type === 'normal' && context.integrity === integrity &&
+                    context.previousMessage?.isUser && sameChat(context) && context.chatLength === getContext().chat.length) return job;
+            };
+            let job = await lookup();
+            if (!job) return;
+            // The local content endpoint waits for the worker if we return early.
+            const response = await originalFetch(path + '/content?offset=0', { cache: 'no-store' });
+            if (!response.ok) return;
+            const bytes = await response.arrayBuffer();
+            if (job.state !== 'complete') job = await lookup();
+            if (job?.state !== 'complete' || job.bytes !== bytes.byteLength) return;
+            const text = extractText(new TextDecoder('utf-8', { fatal: true }).decode(bytes), job, true);
+            if (!text.trim()) return;
+            const current = getContext();
+            const message = current?.chat.at(-1);
+            const original = message?.mes;
+            if (!sameChat(job.context, current) || !message?.is_user || current.chat.length !== job.context.chatLength) return;
+            const fingerprint = await messageFingerprint({ ...message }, current.chat.length - 1);
+            if (JSON.stringify(fingerprint) !== JSON.stringify(job.context.previousMessage)) return;
+            const stillCurrent = candidate => pendingReply(integrity) === id && !candidate.isGenerating?.() &&
+                candidate.chat[fingerprint.index] === message && message.mes === original && !!message.is_user && !message.is_system &&
+                (message.swipe_id ?? 0) === fingerprint.swipeId && (message.send_date ?? null) === fingerprint.sendDate && (message.name ?? null) === fingerprint.name;
+            if (!document.hidden && stillCurrent(getContext())) await restore(job, text, stillCurrent);
+        } catch (error) {
+            console.warn('后台回复未自动写入，结果仍由后台保留', error.message);
+        } finally { resuming.delete(id); }
+    }
+    async function restore(job, text, stillCurrent = () => true) {
         const ctx = getContext();
         if (!sameChat(job.context, ctx)) throw new Error('请先打开这条回复原来的角色和聊天，再恢复');
         if (!['normal', 'regenerate', 'continue'].includes(job.context.type)) throw new Error('这条结果来自插件或特殊生成，请使用复制或导出');
         const old = ctx.chat.find(m => m.extra?.android_job_id === job.id);
-        if (old?.extra?.android_job_complete) { await acknowledge(job.id); return; }
+        if (old?.extra?.android_job_complete) { await acknowledge(job.id, job.context); return; }
         const length = job.context.chatLength;
         let type = 'normal';
         if (job.context.type === 'continue') {
@@ -249,7 +349,7 @@
         let replyMessage = type === 'appendFinal' ? previousLast : null;
         const contextGuard = candidate => {
             const current = getContext();
-            if (!sameChat(job.context, current) || current.chat !== ctx.chat) {
+            if (!sameChat(job.context, current) || current.chat !== ctx.chat || !stillCurrent(current)) {
                 throw new Error('聊天已发生变化，请复制结果后手动处理');
             }
             const expectedMessage = candidate || replyMessage;
@@ -277,7 +377,7 @@
                 message.extra.android_job_complete = false;
                 throw new Error('聊天未能保存，生成结果仍然保留，请解决保存错误后重试');
             }
-            await acknowledge(job.id);
+            await acknowledge(job.id, job.context);
         } catch (error) {
             message.extra.android_job_complete = false;
             throw error;
@@ -421,6 +521,9 @@
         const ctx = getContext();
         if (!ctx || contextReady) return;
         contextReady = true; clearInterval(bootstrap);
+        ctx.eventSource.on(ctx.eventTypes.APP_READY, () => { void resumePendingReply(); });
+        ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => { void resumePendingReply(); });
+        document.addEventListener('visibilitychange', resumePendingReply);
         ctx.eventSource.on(ctx.eventTypes.GENERATION_STARTED, (type, _options, dryRun) => { if (!dryRun) generationType = type || 'normal'; });
         ctx.eventSource.on(ctx.eventTypes.GENERATION_ENDED, () => { generationType = null; });
         ctx.eventSource.on(ctx.eventTypes.GENERATION_STOPPED, () => {
