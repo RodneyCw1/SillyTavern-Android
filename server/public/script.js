@@ -1505,6 +1505,7 @@ function updateAndroidChatSelection() {
 
 function updateAndroidChatNavigation() {
     chatElement.children('#android_chat_navigation').remove();
+    if (androidChatWindow) chatElement.children('#show_more_messages').remove();
     const navigation = createAndroidChatNavigation(document, androidChatWindow);
     if (navigation) chatElement.prepend(navigation);
 }
@@ -1614,7 +1615,6 @@ export async function redisplayChat({ targetChat = chat, startIndex = 0, endInde
         startIndex = Math.max(startIndex, androidChatWindow.start);
         endIndex = androidChatWindow.end;
         pruneAndroidChatMessages(androidChatWindow);
-        chatElement.children('#show_more_messages').remove();
     }
     const messageElements = chatElement.find('.mes');
     messageElements.removeClass('last_mes');
@@ -1992,6 +1992,7 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
         mes = mes.slice(replacedPromptBias.length);
     }
 
+    const displayPanels = window.AndroidHost && !isSystem && !isUser && !isReasoning ? new Set() : undefined;
     if (!isSystem) {
         function getRegexPlacement() {
             try {
@@ -2021,6 +2022,7 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
         mes = getRegexedString(mes, regexPlacement, {
             characterOverride: ch_name,
             isMarkdown: true,
+            displayPanels,
             depth: depth,
         });
 
@@ -2029,7 +2031,7 @@ export function messageFormatting(mes, ch_name, isSystem, isUser, messageId, san
         );
     }
 
-    const htmlBlocks = protectAndroidHtmlBlocks(mes, { android: !!window.AndroidHost && !isSystem, render: true });
+    const htmlBlocks = protectAndroidHtmlBlocks(mes, { android: !!window.AndroidHost && !isSystem, render: true, displayPanels });
     mes = htmlBlocks.text;
 
     if (power_user.auto_fix_generated_markdown) {
@@ -2773,6 +2775,7 @@ export function addOneMessage(mes, { type = undefined, insertAfter = null, scrol
     const androidRange = androidMessageRange(chat.length, targetEnd);
     if (androidRange) {
         androidChatWindow = androidRange;
+        if (messageId === chat.length - 1) chatElement.children('#android_regenerating').remove();
         pruneAndroidChatMessages(androidRange);
         // A new reply while viewing history returns to the current conversation.
         for (let id = androidRange.start; id < messageId; id++) {
@@ -4556,7 +4559,42 @@ function canContinueMessage() {
  * @param {boolean} dryRun Whether to actually generate a message or just assemble the prompt
  * @returns {Promise<any>} Returns a promise that resolves when the text is done generating.
  */
-export async function Generate(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false) {
+export async function Generate(type, options = {}, dryRun = false) {
+    if (type !== 'regenerate' || dryRun || options.depth || selected_group || !androidMessageRange()) {
+        return generateCore(type, options, dryRun);
+    }
+
+    // The prompt must exclude the old answer. Keep the actual message (including
+    // its swipes and card variables) until we know a replacement has arrived.
+    const changed = watchChatLoads();
+    const chatId = getCurrentChatId();
+    const pending = {};
+    try {
+        return await generateCore(type, options, dryRun, pending);
+    } finally {
+        pending.status?.remove();
+        if (pending.previous && !changed() && chatId === getCurrentChatId()
+            && chat[pending.index - 1] === pending.anchor) {
+            const stream = pending.stream;
+            const emptyStream = stream?.messageId === pending.index && !stream.result
+                && (stream.isStopped || stream.abortController.signal.aborted)
+                && chat.length === pending.index + 1 && ['', '...'].includes(chat.at(-1)?.mes)
+                && !chat.at(-1)?.extra?.reasoning;
+            if (chat.length === pending.index || emptyStream) {
+                chat[pending.index] = pending.previous;
+                deleteItemizedPromptForMessage(pending.index);
+                if (pending.prompt) itemizedPrompts.push(pending.prompt);
+                if (stream && streamingProcessor === stream) streamingProcessor = null;
+                activateSendButtons();
+                await redisplayChat({ fade: false });
+                scrollChatToBottom({ waitForFrame: true });
+                if (!changed()) await saveChatConditional();
+            }
+        }
+    }
+}
+
+async function generateCore(type, { automatic_trigger, force_name2, quiet_prompt, quietToLoud, skipWIAN, force_chid, signal, quietImage, quietName, jsonSchema = null, depth = 0 } = {}, dryRun = false, pending = undefined) {
     console.log('Generate entered');
     setGenerationProgress(0);
     generation_started = new Date();
@@ -4696,9 +4734,35 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
         if (chat.length && lastMessage.is_user) {
             //do nothing? why does this check exist?
         } else if (type !== 'quiet' && type !== 'swipe' && !isImpersonate && !dryRun && !depth && chat.length) {
+            if (pending) {
+                pending.index = chat.length - 1;
+                pending.previous = lastMessage;
+                pending.anchor = chat.at(-2);
+                pending.prompt = itemizedPrompts.find(item => item.mesId === pending.index);
+            }
             deleteItemizedPromptForMessage(chat.length - 1);
             chat.length = chat.length - 1;
-            await removeLastMessage();
+            if (pending) {
+                // The last visible bubble can be from a different page. Reserve
+                // one of the two slots for progress without adding it to chat.
+                androidChatWindow = androidMessageRange();
+                if (androidChatWindow) {
+                    androidChatWindow.start = chat.length - 1;
+                    pruneAndroidChatMessages(androidChatWindow);
+                    if (!chatElement.children('.mes').length) {
+                        chatElement.append(updateMessageElement(pending.anchor, { messageId: chat.length - 1 }));
+                    }
+                } else {
+                    chatElement.children('.mes').remove();
+                }
+                updateAndroidChatNavigation();
+                chatElement.children('#android_chat_navigation').find('button').prop('disabled', true);
+                pending.status = $('<div id="android_regenerating" role="status">').text('正在重新生成回复…')
+                    .css({ padding: '12px', textAlign: 'center', flexShrink: 0 }).appendTo(chatElement);
+                scrollChatToBottom({ waitForFrame: true });
+            } else {
+                await removeLastMessage();
+            }
             await eventSource.emit(event_types.MESSAGE_DELETED, chat.length);
         }
     }
@@ -5692,6 +5756,7 @@ export async function Generate(type, { automatic_trigger, force_name2, quiet_pro
 
         if (isStreamingEnabled() && type !== 'quiet') {
             streamingProcessor = new StreamingProcessor(type, force_name2, generation_started, continue_mag, promptReasoning);
+            if (pending) pending.stream = streamingProcessor;
             if (isContinue) {
                 // Save reply does add cycle text to the prompt, so it's not needed here
                 streamingProcessor.firstMessageText = '';

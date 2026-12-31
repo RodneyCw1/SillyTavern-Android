@@ -3,7 +3,7 @@ import { extension_settings, writeExtensionField } from '../../extensions.js';
 import { getPresetManager } from '../../preset-manager.js';
 import { regexFromString } from '../../utils.js';
 import { lodash } from '../../../lib.js';
-import { protectAndroidHtmlBlocks } from '../../android-html-blocks.js';
+import { createAndroidPanelGuard, protectAndroidHtmlBlocks } from '../../android-html-blocks.js';
 
 /**
  * @readonly
@@ -330,9 +330,9 @@ function sanitizeRegexMacro(x) {
  * @param {regex_placement} placement The placement of the string
  * @param {RegexParams} params The parameters to use for the regex script
  * @returns {string} The regexed string
- * @typedef {{characterOverride?: string, isMarkdown?: boolean, isPrompt?: boolean, isEdit?: boolean, depth?: number }} RegexParams The parameters to use for the regex script
+ * @typedef {{characterOverride?: string, isMarkdown?: boolean, isPrompt?: boolean, isEdit?: boolean, depth?: number, displayPanels?: Set<string> }} RegexParams The parameters to use for the regex script
  */
-export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth } = {}) {
+export function getRegexedString(rawString, placement, { characterOverride, isMarkdown, isPrompt, isEdit, depth, displayPanels } = {}) {
     // WTF have you passed me?
     if (typeof rawString !== 'string') {
         console.warn('getRegexedString: rawString is not a string. Returning empty string.');
@@ -345,6 +345,8 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
     }
 
     const allRegex = getRegexScripts({ allowedOnly: true });
+    const panels = globalThis.window?.AndroidHost && isMarkdown && !isPrompt && placement === regex_placement.AI_OUTPUT
+        ? createAndroidPanelGuard(displayPanels) : null;
     const htmlBlocks = [];
     allRegex.forEach((script) => {
         if (
@@ -374,7 +376,7 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
             }
 
             if (script.placement.includes(placement)) {
-                finalString = runRegexScript(script, finalString, { characterOverride });
+                finalString = runRegexScript(script, finalString, { characterOverride, panels });
                 // Later hiding rules must not match tag examples inside an embedded UI's JavaScript.
                 const protectedHtml = protectAndroidHtmlBlocks(finalString, { android: !!globalThis.window?.AndroidHost && isMarkdown });
                 finalString = protectedHtml.text;
@@ -384,7 +386,7 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
     });
 
     for (const restore of htmlBlocks.reverse()) finalString = restore(finalString);
-    return finalString;
+    return panels ? panels.restore(finalString) : finalString;
 }
 
 /**
@@ -393,9 +395,9 @@ export function getRegexedString(rawString, placement, { characterOverride, isMa
  * @param {string} rawString The string to run the regex script on
  * @param {RegexScriptParams} params The parameters to use for the regex script
  * @returns {string} The new string
- * @typedef {{characterOverride?: string}} RegexScriptParams The parameters to use for the regex script
+ * @typedef {{characterOverride?: string, panels?: ReturnType<typeof createAndroidPanelGuard> | null}} RegexScriptParams The parameters to use for the regex script
  */
-export function runRegexScript(regexScript, rawString, { characterOverride } = {}) {
+export function runRegexScript(regexScript, rawString, { characterOverride, panels } = {}) {
     let newString = rawString;
     if (!regexScript || !!(regexScript.disabled) || !regexScript?.findRegex || !rawString) {
         return newString;
@@ -448,7 +450,8 @@ export function runRegexScript(regexScript, rawString, { characterOverride } = {
         });
 
         // Substitute at the end
-        return substituteParams(replaceWithGroups);
+        const replacement = substituteParams(replaceWithGroups);
+        return panels ? panels.protect(replaceString, replacement) : replacement;
     });
 
     return newString;

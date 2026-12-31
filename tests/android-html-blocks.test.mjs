@@ -7,7 +7,7 @@ import http from 'node:http';
 import { once } from 'node:events';
 import path from 'node:path';
 import puppeteer from 'puppeteer-core';
-import { protectAndroidHtmlBlocks } from '../server/public/scripts/android-html-blocks.js';
+import { createAndroidPanelGuard, protectAndroidHtmlBlocks } from '../server/public/scripts/android-html-blocks.js';
 
 const html = '<!doctype html><html><script>const sample = "<thinking>literal</thinking>";\n'
     + 'const value = "& < > $1 $&";\n'.repeat(12000) + '</script></html>\n';
@@ -43,6 +43,35 @@ test('desktop and ordinary code keep their existing formatting', () => {
     }
 });
 
+test('only complete display templates own their closing fence and rendered content', () => {
+    const body = '<html><script>const value = "$1 & <tag>";</script></html>';
+    for (const fence of ['```', '~~~']) {
+        for (const end of ['', fence, '\r\n    ' + fence, '\r\n' + fence]) {
+            const panels = new Set();
+            const guard = createAndroidPanelGuard(panels);
+            const opening = fence + 'html\r\n';
+            const template = opening + body + end;
+            const first = guard.protect(template, template);
+            const second = guard.protect(template, template.replace('$1', 'second'));
+            const text = guard.restore('before' + first + second + 'after');
+            assert.ok(text.includes('before\n' + opening + body + '\r\n' + fence + '\n'));
+            assert.ok(text.endsWith(body.replace('$1', 'second') + '\r\n' + fence + '\nafter'));
+            const safe = protectAndroidHtmlBlocks(text, { android: true, render: true, displayPanels: panels });
+            const rendered = safe.restore(safe.text);
+            assert.equal(rendered.match(/<pre>/g)?.length, 2);
+            assert.ok(!rendered.includes('<script>') && rendered.includes('$1 &amp; &lt;tag&gt;'));
+        }
+    }
+    const guard = createAndroidPanelGuard();
+    for (const input of ['```js\n' + body, '```html\n<html>partial', '```html\n' + body + '\n```\nprose', body]) {
+        assert.equal(guard.protect(input, input), input);
+    }
+    const raw = '```html\n' + body;
+    assert.equal(guard.protect('$1', raw), raw);
+    const token = guard.protect(raw, raw);
+    assert.ok(!guard.restore(guard.protect(raw, '```html\n<html>\n' + token + '\n</html>')).includes(token));
+});
+
 test('actual regex pipeline hides raw thoughts while preserving tag examples inside a large embedded UI', async () => {
     const source = await fs.readFile(new URL('../server/public/scripts/extensions/regex/engine.js', import.meta.url), 'utf8');
     const code = source.slice(source.indexOf('export function getRegexedString(')).replaceAll('export ', '');
@@ -52,7 +81,8 @@ test('actual regex pipeline hides raw thoughts while preserving tag examples ins
         { findRegex: '<thinking>[\\s\\S]*?</thinking>', replaceString: '' },
     ].map(x => ({ ...x, markdownOnly: true, placement: [2], substituteRegex: 0, trimStrings: [] }));
     const context = vm.createContext({
-        protectAndroidHtmlBlocks, window: { AndroidHost: {} }, extension_settings: { disabledExtensions: [] },
+        createAndroidPanelGuard, protectAndroidHtmlBlocks, regex_placement: { AI_OUTPUT: 2 },
+        window: { AndroidHost: {} }, extension_settings: { disabledExtensions: [] },
         getRegexScripts: () => scripts, RegexProvider: { instance: { get: s => new RegExp(s, 'g') } },
         substitute_find_regex: { NONE: 0 }, substituteParams: x => x,
     });
@@ -62,8 +92,14 @@ test('actual regex pipeline hides raw thoughts while preserving tag examples ins
     assert.ok(result.includes(ui));
     assert.ok(!result.includes('raw private thought'));
     assert.equal(context.getRegexedString(raw, 2, { isPrompt: true }), raw);
+    scripts[0].replaceString = '```html\n<html><script>"<thinking>"</script></html>```';
+    const input = '<ui/>\nvisible\n<thinking>hidden</thinking>';
+    const rendered = context.getRegexedString(input, 2, { isMarkdown: true });
+    assert.equal(rendered, '```html\n<html><script>"<thinking>"</script></html>\n```\nvisible\n');
+    assert.equal(context.getRegexedString(input, 2, { isPrompt: true }), input);
+    assert.equal(context.getRegexedString(input, 1, { isMarkdown: true }), input);
     context.window.AndroidHost = undefined;
-    assert.ok(!context.getRegexedString(raw, 2, { isMarkdown: true }).includes('<thinking>literal</thinking>'));
+    assert.ok(!context.getRegexedString(input, 2, { isMarkdown: true }).includes('visible'));
 });
 
 const chrome = [process.env.ST_TEST_CHROME, 'C:/Program Files/Google/Chrome/Application/chrome.exe',
