@@ -88,13 +88,16 @@ async function checkReply(url, stream, recreate) {
         return jobs.find(j => j.state === 'running' && j.context.type === 'normal')?.id;
     }), 12000);
     const runtime = shell('pidof', pkg + ':runtime');
-    if (recreate) shell('settings', 'put', 'global', 'always_finish_activities', '1');
+    const main = shell('pidof', pkg);
+    assert.match(main, /^\d+$/);
+    assert.notEqual(main, runtime);
     shell('am', 'start', '-W', '-a', 'android.settings.SETTINGS');
     await delay(2100);
     assert.match(shell('dumpsys', 'activity', 'activities').split('\n').find(l => /topResumedActivity|mResumedActivity/.test(l)) || '', /com.android.settings/);
     if (recreate) {
-        shell('settings', 'put', 'global', 'always_finish_activities', '0');
         await browser.disconnect();
+        // Simulate reclaiming the stopped UI process, leaving the foreground service intact.
+        device.text('exec-out', 'run-as', pkg, 'kill', '-9', main);
     }
     call.finish();
     const metadata = () => JSON.parse(device.readPrivate('generation-results/' + jobId + '.json'));
@@ -106,6 +109,7 @@ async function checkReply(url, stream, recreate) {
     assert.equal(job.state, 'complete');
     assert.equal(shell('pidof', pkg + ':runtime'), runtime);
     device.start();
+    if (recreate) assert.notEqual(shell('pidof', pkg), main);
     if (recreate) { await connect(); await openChat(); }
     assert.equal(await page.evaluate(() => window.backgroundProbe), recreate ? undefined : prompt, 'Expected WebView lifecycle');
     const inspect = () => page.evaluate(async () => {
@@ -138,7 +142,6 @@ try {
         for (const stream of [true, false]) await checkReply(url, stream, recreate);
     }
 } finally {
-    shell('settings', 'put', 'global', 'always_finish_activities', '0');
     for (const call of calls) call.finish();
     await browser?.disconnect();
     device.close();
