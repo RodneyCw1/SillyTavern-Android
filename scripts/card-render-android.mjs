@@ -35,6 +35,33 @@ try {
             'const PanelConfig = { label: "DEMO_PANEL" };\n</script>\n</body></html>';
         const template = fence + 'html\n' + panel + '\n' + fence;
         const wrap = (body, delimiter = fence) => delimiter + '\n' + body + '\n' + delimiter;
+        // The input contains only declarative tags. All markup and fences come
+        // from independent synthetic display rules; no original message text.
+        const tagged = [
+            '<recorder_output>', '<recorder_body>', '<tp>TEST</tp>', '<gametxt>',
+            '<char_info>UNIT_7</char_info>', '', 'BEFORE_PANEL.', '',
+            '<action_info>', '{CHECK}', '| P1 | HP [10/10] |', '| P2 | HP [8/8] |', '</action_info>',
+            '', 'AFTER_PANEL.', '', '</gametxt>', '</recorder_body>', '<recorder_after_format>',
+            '<UpdateVariable>', '<Analysis>METRIC</Analysis>',
+            '<JSONPatch>', '[{"op":"replace","path":"/score","value":"PASS_7"}]', '</JSONPatch>',
+            '</UpdateVariable>', '<summary>END_OF_TURN.</summary>', '</recorder_after_format>',
+            '</recorder_output>', '', '<StatusPlaceHolderImpl/>',
+        ].join('\n');
+        const displayRule = (findRegex, replaceString) => ({
+            scriptName: 'Synthetic display rule', findRegex, replaceString,
+            markdownOnly: true, placement: [2], substituteRegex: 0, trimStrings: [],
+        });
+        const before = displayRule('/<char_info>(.*?)<\\/char_info>/g', '<strong>$1</strong>');
+        const summary = displayRule('/<summary>(.*?)<\\/summary>/g', '<details><summary>SUMMARY_7</summary>$1</details>');
+        const status = displayRule('/<StatusPlaceHolderImpl\\/>/g', fence + 'html\n<html><body>STATUS_7</body></html>\n' + fence);
+        const update = displayRule('/<UpdateVariable>([\\s\\S]*?)<\\/UpdateVariable>/g', '<details>$1</details>');
+        const rules = [summary, update, status];
+        const inlineEnd = fence + 'html\n' + panel + fence;
+        const joinLines = displayRule('/<\\/html>\\n' + fence + '/g', '</html>' + fence);
+        const large = template.replace('DEMO_PANEL', 'X'.repeat(270000));
+        const hideExample = displayRule('/<demo>[\\s\\S]*?<\\/demo>/g', '');
+        const withExample = template.replace('</script>', 'const example = "<demo>";\n</script>');
+        const taggedExample = tagged.replace('<Analysis>', '<demo>EXAMPLE</demo>\n<Analysis>');
         const samples = [
             ['complete', reply, template],
             ['outer-fence', wrap(reply), template],
@@ -51,14 +78,27 @@ try {
             ['actual-truncation', reply.slice(0, reply.indexOf('PASS_7')), template],
             ['large-complete', reply, template.replace('DEMO_PANEL', 'X'.repeat(270000))],
             ['large-outer-fence', wrap(reply), template.replace('DEMO_PANEL', 'X'.repeat(270000))],
+            ['tagged-control', tagged, template, rules],
+            ['tagged-joined-close', tagged, inlineEnd, rules],
+            ['tagged-join-rule', tagged, template, [joinLines, ...rules]],
+            ['tagged-join-rule-before', tagged, template, rules, [joinLines]],
+            ['tagged-join-rule-large', tagged, large, [joinLines, ...rules]],
+            ['tagged-joined-no-status', tagged, inlineEnd, [summary, update]],
+            ['tagged-unterminated', tagged, fence + 'html\n' + panel, rules],
+            ['tagged-indented-close', tagged, template.replace('\n' + fence, '\n    ' + fence), rules],
+            ['tagged-extra-blank', tagged, template.replace('\n' + fence, '\n\n' + fence), rules],
+            ['tagged-inline-ticks', tagged, template.replace('</script>', 'const delim = "' + fence + '";\n</script>'), rules],
+            ['tagged-greedy-rule', taggedExample, withExample, [hideExample, ...rules]],
+            ['tagged-reordered-rule', taggedExample, withExample, rules, [hideExample]],
+            ['tagged-large-protected', taggedExample, withExample.replace('DEMO_PANEL', 'X'.repeat(270000)), [hideExample, ...rules]],
+            ['tagged-cut-off', tagged.slice(0, tagged.indexOf('PASS_7')), template, rules],
         ];
         let afterRegex;
         ctx.messageFormatter.addHook(text => { afterRegex = text; return text; }, { stage: ctx.messageFormatter.stage.AFTER_REGEX });
         const results = [];
         try {
-            for (const [name, input, replaceString] of samples) {
-                settings.regex = [{ scriptName: 'Synthetic display panel', findRegex: '/<action_info>(.*?)<\\/action_info>/g',
-                    replaceString, markdownOnly: true, placement: [2], substituteRegex: 0, trimStrings: [] }];
+            for (const [name, input, replaceString, later = [], earlier = []] of samples) {
+                settings.regex = [before, ...earlier, displayRule('/<action_info>([\\s\\S]*?)<\\/action_info>/g', replaceString), ...later];
                 const cleaned = core.cleanUpMessage({ getMessage: input, isImpersonate: false, isContinue: false, stoppingStrings: [] });
                 afterRegex = null;
                 const formatted = ctx.messageFormatting(cleaned, 'Synthetic', false, false, 1);
@@ -69,11 +109,15 @@ try {
                 const inside = marker => code.some(text => text.includes(marker));
                 const outside = dom.cloneNode(true);
                 outside.querySelectorAll('pre').forEach(node => node.remove());
+                const expectedPanel = panel.replace('$1', input.match(/<action_info>([\s\S]*?)<\/action_info>/)?.[1] ?? '');
                 results.push({
                     name, full: input.includes('END_OF_TURN.'),
                     cleanedEnd: cleaned.includes('END_OF_TURN.'), expanded: afterRegex.includes('PanelConfig'),
+                    joined: afterRegex.includes('</html>' + fence),
                     protected: protectAndroidHtmlBlocks(afterRegex, { android: true, render: true }).text !== afterRegex,
-                    codeBlocks: code.length, panelIntact: code.some(text => text.trim() === panel.replace('$1', 'ROLL_7')),
+                    codeBlocks: code.length, panelIntact: code.some(text => text.trim() === expectedPanel),
+                    charRendered: dom.querySelector('strong')?.textContent === 'UNIT_7',
+                    afterPanelInCode: inside('AFTER_PANEL.'), merged: code.some(text => text.includes('PanelConfig') && text.includes('SUMMARY_7')),
                     scriptInCode: inside('PanelConfig'), scriptVisible: dom.textContent.includes('PanelConfig'),
                     patchInCode: inside('PASS_7'), literalQ: inside('<q>'),
                     summaryInCode: inside('SUMMARY_7'), summaryElement: !!dom.querySelector('details summary'),
@@ -88,10 +132,11 @@ try {
         assert.equal(row.scriptNodes, 0, row.name);
         assert.equal(row.cleanedEnd, row.full, row.name);
     }
-    for (const name of ['complete', 'large-complete']) {
+    for (const name of ['complete', 'large-complete', 'tagged-control']) {
         const row = rows.find(x => x.name === name);
         assert.ok(row.expanded && row.scriptInCode && row.summaryElement && !row.summaryInCode, name);
     }
+    assert.ok(rows.find(x => x.name === 'tagged-control').charRendered);
     assert.equal(rows.find(x => x.name === 'missing-action-end').expanded, false);
     assert.equal(rows.find(x => x.name === 'actual-truncation').summaryElement, false);
 } finally {
