@@ -2,6 +2,11 @@ name: Check public Android source
 on:
   pull_request:
   workflow_dispatch:
+    inputs:
+      background_reply:
+        description: Check background generation on a disposable Android emulator
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -46,3 +51,45 @@ jobs:
           . ./scripts/environment.ps1
           & .local/gradle-8.13/bin/gradle.bat -p android testDebugUnitTest lintDebug assembleDebug --no-daemon --console=plain
           if ($LASTEXITCODE -ne 0) { throw 'Android checks failed' }
+      - name: Transfer only this run's Debug APK
+        if: inputs.background_reply
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: background-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
+
+  background:
+    if: inputs.background_reply
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: '22.23.2'
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: background-debug
+          path: .local
+      - name: Boot fresh emulator and check background replies
+        env:
+          ANDROID_SERIAL: emulator-5554
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
+          sudo chown "$(id -un)" /dev/kvm
+          image="system-images;android-36;google_apis;x86_64"
+          sdkmanager "emulator" "$image" >/dev/null
+          avdmanager create avd -n reply -k "$image" -d pixel_6 <<<no
+          adb start-server
+          emulator -avd reply -port 5554 -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect >"$RUNNER_TEMP/avd.log" 2>&1 &
+          trap 'adb emu kill || true' EXIT
+          timeout 300 bash -c 'adb wait-for-device; until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done' || { tail -40 "$RUNNER_TEMP/avd.log"; exit 1; }
+          adb shell wm dismiss-keyguard
+          adb install -g .local/app-debug.apk
+          node scripts/background-reply-android.mjs
