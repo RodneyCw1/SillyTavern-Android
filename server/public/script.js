@@ -13106,7 +13106,9 @@ jQuery(async function () {
 
     $(window).on('beforeunload', () => {
         cancelTtsPlay();
-        if (streamingProcessor) {
+        // The Android worker can finish this reply after the WebView is gone.
+        // Leave the Stop button's explicit cancellation path unchanged.
+        if (streamingProcessor && !window.STAndroid?.canResumeStream?.(streamingProcessor.abortController.signal)) {
             console.log('Page reloaded. Aborting streaming...');
             streamingProcessor.onStopStreaming();
         }

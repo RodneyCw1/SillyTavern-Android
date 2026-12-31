@@ -9,6 +9,7 @@
     const originalFetch = window.fetch.bind(window);
     const generationPaths = new Set(['/api/backends/chat-completions/generate', '/api/backends/text-completions/generate', '/api/backends/kobold/generate', '/api/novelai/generate']);
     const active = new Map();
+    const resumableStreams = new WeakMap();
     const restoring = new Map();
     const resuming = new Set();
     const hostCalls = new Map();
@@ -195,7 +196,9 @@
             const context = await describeContext(body);
             const signal = options.signal || input.signal;
             if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
-            pendingReply(context.integrity, { set: id });
+            if (pendingReply(context.integrity, { set: id }) === id && signal && body.stream) {
+                resumableStreams.set(signal, { id, integrity: context.integrity });
+            }
             const started = await originalFetch('/api/android/jobs', { method: 'POST', headers: options.headers || (input instanceof Request ? input.headers : headers()), body: JSON.stringify({ id, endpoint: url.pathname, body, context }) });
             if (!started.ok) {
                 pendingReply(context.integrity, { remove: id });
@@ -247,10 +250,11 @@
         const partsText = parts => Array.isArray(parts) ? parts.filter(p => !p.thought && (!p.type || p.type === 'text')).map(p => typeof p.text === 'string' ? p.text : '').join('') : '';
         const readText = object => {
             const choice = object.choices?.[0];
-            if (strict && (object.error || choice?.delta?.tool_calls || choice?.message?.tool_calls ||
+            if (strict && (object.error || choice?.delta?.tool_calls?.length || choice?.message?.tool_calls?.length ||
                 (object.candidates?.[0]?.content?.parts ?? object.responseContent?.parts)?.some(p => p.functionCall || p.inlineData))) {
                 throw new Error('这条结果需要手动处理');
             }
+            if (strict && choice?.index > 0) return '';
             if (object.candidates) return partsText(object.candidates?.[0]?.content?.parts);
             if (job.context?.provider === 'cohere') return object.delta?.message?.content?.text ?? partsText(object.message?.content);
             const value = object.choices?.[0]?.delta?.content ?? object.choices?.[0]?.message?.content ?? object.choices?.[0]?.text ??
@@ -300,18 +304,22 @@
             const bytes = await response.arrayBuffer();
             if (job.state !== 'complete') job = await lookup();
             if (job?.state !== 'complete' || job.bytes !== bytes.byteLength) return;
-            const text = extractText(new TextDecoder('utf-8', { fatal: true }).decode(bytes), job, true);
+            let text = extractText(new TextDecoder('utf-8', { fatal: true }).decode(bytes), job, true);
             if (!text.trim()) return;
+            // Apply the same output regexes and stopping strings as a live reply.
+            const core = window.AndroidHost ? await import('../script.js') : null;
             const current = getContext();
             const message = current?.chat.at(-1);
             const original = message?.mes;
             if (!sameChat(job.context, current) || !message?.is_user || current.chat.length !== job.context.chatLength) return;
             const fingerprint = await messageFingerprint({ ...message }, current.chat.length - 1);
             if (JSON.stringify(fingerprint) !== JSON.stringify(job.context.previousMessage)) return;
-            const stillCurrent = candidate => pendingReply(integrity) === id && !candidate.isGenerating?.() &&
+            const stillCurrent = candidate => sameChat(job.context, candidate) && pendingReply(integrity) === id && !candidate.isGenerating?.() &&
                 candidate.chat[fingerprint.index] === message && message.mes === original && !!message.is_user && !message.is_system &&
                 (message.swipe_id ?? 0) === fingerprint.swipeId && (message.send_date ?? null) === fingerprint.sendDate && (message.name ?? null) === fingerprint.name;
-            if (!document.hidden && stillCurrent(getContext())) await restore(job, text, stillCurrent);
+            if (document.hidden || !stillCurrent(getContext())) return;
+            if (core) text = core.cleanUpMessage({ getMessage: text, isImpersonate: false, isContinue: false });
+            if (text.trim()) await restore(job, text, stillCurrent);
         } catch (error) {
             console.warn('后台回复未自动写入，结果仍由后台保留', error.message);
         } finally { resuming.delete(id); }
@@ -510,7 +518,11 @@
         });
         return true;
     }
-    window.STAndroid = { showRecovery, back, exportBlob, host, flushSaves, prepareLifecycle, prepareUpdateInstall, diagnostics: () => ({ trackedJobs: active.size, pendingHostCalls: hostCalls.size }) };
+    function canResumeStream(signal) {
+        const job = resumableStreams.get(signal);
+        return !!job && pendingReply(job.integrity) === job.id;
+    }
+    window.STAndroid = { showRecovery, back, exportBlob, host, flushSaves, prepareLifecycle, prepareUpdateInstall, canResumeStream, diagnostics: () => ({ trackedJobs: active.size, pendingHostCalls: hostCalls.size }) };
     document.addEventListener('click', event => {
         const anchor = event.target.closest?.('a[download]');
         if (!anchor || !anchor.href || !window.AndroidHost) return;

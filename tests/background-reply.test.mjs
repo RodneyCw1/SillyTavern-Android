@@ -40,7 +40,7 @@ function fixture() {
             }
             if (url === '/api/chats/save') {
                 state.saves.push(JSON.parse(options.body).chat);
-                return Response.json({});
+                return Response.json({}, { status: state.saveStatus ?? 200 });
             }
             if (url.endsWith('/cancel')) { state.cancels++; return Response.json({}); }
             if (url.endsWith('/ack')) { state.acks++; state.job.acknowledged = true; return Response.json({}); }
@@ -59,7 +59,7 @@ function fixture() {
             ReadableStream, AbortController, DOMException, TextEncoder, TextDecoder, crypto,
             setInterval: cb => { bootstrap = cb; }, clearInterval() {}, setTimeout: cb => setTimeout(cb, 3), clearTimeout });
         bootstrap();
-        return { ctx, events, async generate(signal) {
+        return { ctx, events, api: window.STAndroid, async generate(signal) {
             events.start('normal');
             return window.fetch(endpoint, { method: 'POST', body: JSON.stringify({ chat_completion_source: 'vertexai', stream: true }), signal });
         } };
@@ -158,12 +158,30 @@ test('background: a live reader keeps ownership and an explicit stop prevents la
     const h = fixture();
     const controller = new AbortController();
     const page = await losePage(h, controller.signal);
+    assert.equal(page.api.canResumeStream(controller.signal), true);
+    assert.equal(page.api.canResumeStream(new AbortController().signal), false);
     await page.events.visibilitychange();
     assert.deepEqual(h.state.offsets, [0]);
     controller.abort();
+    assert.equal(page.api.canResumeStream(controller.signal), false);
     await h.open().events.visibilitychange();
     assert.equal(h.state.cancels, 1);
     assert.equal(h.chat.length, 1);
     assert.equal(h.state.saves.length, 0);
     assert.equal(h.state.acks, 0);
+});
+
+test('background: a failed chat save leaves the job recoverable after reopening', async () => {
+    const h = fixture();
+    await losePage(h);
+    h.state.saveStatus = 500;
+    await h.open().events.visibilitychange();
+    assert.equal(h.state.acks, 0);
+    assert.equal(h.chat.at(-1).extra.android_job_complete, false);
+    h.chat.pop(); // Reload from the last successful save.
+    h.state.saveStatus = 200;
+    await h.open().events.visibilitychange();
+    assert.equal(h.state.acks, 1);
+    assert.equal(h.state.starts, 1);
+    assert.equal(h.chat.at(-1).mes, '回复😀');
 });

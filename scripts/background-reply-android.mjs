@@ -14,6 +14,7 @@ const device = createAndroidDevice();
 const pkg = device.packageName;
 const shell = (...args) => device.text('shell', ...args);
 const calls = [];
+let pauseMidStream = false;
 const model = http.createServer(async (req, res) => {
     let raw = '';
     for await (const chunk of req) raw += chunk;
@@ -25,8 +26,8 @@ const model = http.createServer(async (req, res) => {
     const reply = '后台回复完成😀' + (calls.length + 1);
     const gate = Promise.withResolvers();
     calls.push({ reply, stream, finish: gate.resolve });
-    // Keep the first byte pending until the app has actually left the screen.
-    await gate.promise;
+    // Hold back all or part of the reply until the app leaves the screen.
+    if (!pauseMidStream) await gate.promise;
     if (!stream) {
         res.setHeader('Content-Type', 'application/json');
         return res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: reply }, finish_reason: 'stop' }] }));
@@ -34,6 +35,7 @@ const model = http.createServer(async (req, res) => {
     res.writeHead(200, { 'Content-Type': 'text/event-stream' });
     for (const content of [reply.slice(0, 2), reply.slice(2)]) {
         res.write('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\n');
+        await gate.promise;
         await delay(250);
     }
     res.end('data: [DONE]\n\n');
@@ -67,7 +69,8 @@ async function openChat() {
         return ctx.characters[ctx.characterId]?.avatar === 'BackgroundFixture.png' && ctx.chat.length && ctx.chatId;
     });
 }
-async function checkReply(url, stream, recreate) {
+async function checkReply(url, stream, recreate, reload = false) {
+    pauseMidStream = reload;
     const index = calls.length;
     const prompt = '测试' + index;
     const before = await page.evaluate(async ({ url, stream, prompt }) => {
@@ -83,6 +86,7 @@ async function checkReply(url, stream, recreate) {
     }, { url, stream, prompt });
     const call = await until(() => calls[index], 40000);
     assert.equal(call.stream, stream);
+    if (reload) await page.waitForFunction(() => SillyTavern.getContext().streamingProcessor?.result === '后台', { timeout: 15000 });
     const jobId = await until(() => page.evaluate(async () => {
         const jobs = await (await fetch('/api/android/jobs')).json();
         return jobs.find(j => j.state === 'running' && j.context.type === 'normal')?.id;
@@ -99,8 +103,17 @@ async function checkReply(url, stream, recreate) {
         // Simulate reclaiming the stopped UI process, leaving the foreground service intact.
         device.text('exec-out', 'run-as', pkg, 'kill', '-9', main);
     }
-    call.finish();
     const metadata = () => JSON.parse(device.readPrivate('generation-results/' + jobId + '.json'));
+    if (reload) {
+        device.start();
+        await page.reload({ waitUntil: 'domcontentloaded' });
+        await waitForAcceptanceReady(page);
+        await openChat();
+        const info = metadata();
+        console.log({ reload, stream, stateBeforeFinish: info.state });
+        assert.equal(info.state, 'running');
+    }
+    call.finish();
     const job = await until(() => {
         const info = metadata();
         return info.finishedAt && info;
@@ -108,10 +121,10 @@ async function checkReply(url, stream, recreate) {
     console.log({ stream, recreate, state: job.state, bytes: job.bytes, acknowledged: job.acknowledged });
     assert.equal(job.state, 'complete');
     assert.equal(shell('pidof', pkg + ':runtime'), runtime);
-    device.start();
+    if (!reload) device.start();
     if (recreate) assert.notEqual(shell('pidof', pkg), main);
     if (recreate) { await connect(); await openChat(); }
-    assert.equal(await page.evaluate(() => window.backgroundProbe), recreate ? undefined : prompt, 'Expected WebView lifecycle');
+    assert.equal(await page.evaluate(() => window.backgroundProbe), recreate || reload ? undefined : prompt, 'Expected WebView lifecycle');
     const inspect = () => page.evaluate(async () => {
         const ctx = SillyTavern.getContext();
         const saved = await (await fetch('/api/chats/get', { method: 'POST', headers: ctx.getRequestHeaders(),
@@ -141,6 +154,7 @@ try {
     for (const recreate of [false, true]) {
         for (const stream of [true, false]) await checkReply(url, stream, recreate);
     }
+    await checkReply(url, true, false, true);
 } finally {
     for (const call of calls) call.finish();
     await browser?.disconnect();
