@@ -65,8 +65,9 @@ export function createAndroidChatNavigation(document, range) {
     if (!range || range.total <= ANDROID_CHAT_PAGE_SIZE) return null;
     const navigation = document.createElement('div');
     navigation.id = 'android_chat_navigation';
-    navigation.style.cssText = 'display:flex;gap:8px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;flex-shrink:0';
+    navigation.style.cssText = 'display:flex;gap:6px;align-items:center;justify-content:center;flex-wrap:wrap;padding:8px;flex-shrink:0;width:100%;box-sizing:border-box';
     const label = document.createElement('span');
+    label.style.cssText = 'flex-basis:100%;text-align:center;white-space:nowrap;font-size:.9em';
     label.textContent = `${range.start + 1}–${range.end} / ${range.total} 条`;
     navigation.append(label);
     for (const [action, text, disabled] of [
@@ -77,6 +78,7 @@ export function createAndroidChatNavigation(document, range) {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'menu_button';
+        button.style.cssText = 'width:auto;white-space:nowrap;flex:none;margin:0;min-height:36px;padding:4px 8px';
         button.dataset.androidChatPage = action;
         button.textContent = text;
         button.disabled = disabled;

@@ -7,6 +7,10 @@ on:
         description: Check background generation on a disposable Android emulator
         type: boolean
         default: false
+      card_render:
+        description: Inspect synthetic card formatting in a fresh Android WebView
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -52,7 +56,7 @@ jobs:
           & .local/gradle-8.13/bin/gradle.bat -p android testDebugUnitTest lintDebug assembleDebug --no-daemon --console=plain
           if ($LASTEXITCODE -ne 0) { throw 'Android checks failed' }
       - name: Transfer only this run's Debug APK
-        if: inputs.background_reply
+        if: inputs.background_reply || inputs.card_render
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: background-debug
@@ -62,7 +66,7 @@ jobs:
           retention-days: 1
 
   background:
-    if: inputs.background_reply
+    if: inputs.background_reply || inputs.card_render
     needs: check
     runs-on: ubuntu-latest
     timeout-minutes: 18
@@ -75,9 +79,11 @@ jobs:
         with:
           name: background-debug
           path: .local
-      - name: Boot fresh emulator and check background replies
+      - name: Boot fresh emulator and run selected checks
         env:
           ANDROID_SERIAL: emulator-5554
+          CARD_RENDER: ${{ inputs.card_render }}
+          BACKGROUND_REPLY: ${{ inputs.background_reply }}
         run: |
           set -euo pipefail
           npm ci --ignore-scripts
@@ -99,4 +105,7 @@ jobs:
           timeout 240 bash -c 'adb wait-for-device; until [[ $(adb shell getprop sys.boot_completed | tr -d "\r") == 1 ]]; do sleep 2; done' || { tail -40 "$RUNNER_TEMP/avd.log"; exit 1; }
           adb shell wm dismiss-keyguard
           adb install -g .local/app-debug.apk
-          node scripts/background-reply-android.mjs || { adb logcat -d -t 1200 -s ST-WebView:E AndroidRuntime:E | tail -40; exit 1; }
+          if [[ "$CARD_RENDER" == "true" ]]; then node scripts/card-render-android.mjs; fi
+          if [[ "$BACKGROUND_REPLY" == "true" ]]; then
+            node scripts/background-reply-android.mjs || { adb logcat -d -t 1200 -s ST-WebView:E AndroidRuntime:E | tail -40; exit 1; }
+          fi
